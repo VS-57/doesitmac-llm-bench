@@ -1,0 +1,12 @@
+# local data and personal config
+engines.json
+filler.txt
+results*.jsonl
+summary.md
+summary.csv
+thermal.jsonl
+memlog.jsonl
+server-*.log
+run-*.log
+charts/
+__pycache__/

@@ -1,0 +1,48 @@
+{
+  "_comment": "Copy to engines.json and edit paths. One engine runs at a time. {HOME} is expanded; {CTX} is the largest context being tested; {LMS_MODEL} comes from --lms-model.",
+  "engines": {
+    "sushi": {
+      "label": "Qwen4-35B-A3B  ·  sushi  ·  STQ-4bpw (MTP)",
+      "start": ["sushi", "--model", "{HOME}/.sushi/models/beamster/Qwen4-35B-A3B-Sushi-STQ-4bpw", "--serve", "--host", "127.0.0.1", "--port", "8080", "--ctx-size", "262144"],
+      "stop": ["pkill", "-f", "sushi --model"],
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "Qwen4-35B-A3B-Sushi-STQ-4bpw",
+      "max_ctx": 262144
+    },
+    "mlx": {
+      "label": "Qwen4-35B-A3B  ·  mlx_lm  ·  mlx-community 4-bit",
+      "start": ["mlx_lm.server", "--model", "mlx-community/Qwen4-35B-A3B-4bit", "--host", "127.0.0.1", "--port", "8080"],
+      "stop": ["pkill", "-f", "mlx_lm.server"],
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "max_ctx": 131072
+    },
+    "llamacpp": {
+      "label": "Qwen4-35B-A3B  ·  llama.cpp  ·  Unsloth UD-Q4_K_M",
+      "start": ["llama-server", "-m", "{HOME}/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+                "--alias", "qwen4", "--jinja", "-ngl", "99", "-fa", "on", "-c", "262144", "--parallel", "1",
+                "--host", "127.0.0.1", "--port", "8080"],
+      "stop": ["pkill", "-f", "llama-server"],
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "qwen4",
+      "max_ctx": 262144
+    },
+    "lmstudio": {
+      "label": "LM Studio  ·  {LMS_MODEL}",
+      "start": ["{HOME}/.lmstudio/bin/lms", "server", "start", "--port", "1234"],
+      "load": ["{HOME}/.lmstudio/bin/lms", "load", "{LMS_MODEL}", "--identifier", "bench-model", "--context-length", "{CTX}", "--gpu", "max", "--parallel", "1", "-y"],
+      "stop": ["{HOME}/.lmstudio/bin/lms", "unload", "--all"],
+      "base_url": "http://127.0.0.1:1234/v1",
+      "model": "bench-model",
+      "max_ctx": 262144
+    },
+    "ollama": {
+      "label": "Ollama  ·  qwen4:35b",
+      "start": ["ollama", "serve"],
+      "stop": ["sh", "-c", "ollama stop qwen4:35b || true"],
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "qwen4:35b",
+      "max_ctx": 131072
+    }
+  }
+}
