@@ -139,18 +139,44 @@ def chat(e, model, prompt, max_tokens, effort="low"):
 # ---------------------------------------------------------------- tests
 # filler.txt (your own text) wins if present; otherwise the bundled public-domain filler (Project Gutenberg)
 FILLER = open(os.path.join(HERE, "filler.txt" if os.path.exists(os.path.join(HERE, "filler.txt")) else "filler-public.txt")).read().split()
-WORDS_PER_TOKEN = 0.30  # Qwen-family tokenizer on this text; actual count comes back in usage
+WORDS_PER_TOKEN = 0.30  # fallback only; calibrate() measures the real ratio per engine (tokenizer + filler text)
+
+def calibrate(e, model):
+    """Send ~3000 filler words with max_tokens=1 and read prompt_tokens back: words per token for THIS engine's
+    tokenizer on THIS filler. Keeps long-context prompts close to their target size for any model or text."""
+    global WORDS_PER_TOKEN
+    sample = " ".join(FILLER[5000:8000])
+    try:
+        m0, _ = chat(e, model, "Reply OK.", 1)
+        m1, _ = chat(e, model, "Reply OK.\n\n" + sample, 1)
+        tok = m1["prompt_tokens"] - m0["prompt_tokens"]
+        if tok > 500: WORDS_PER_TOKEN = 3000 / tok
+    except Exception as ex:
+        print("  ! calibration failed, using", WORDS_PER_TOKEN, repr(ex)[:80])
+    print(f"  calibrated: {WORDS_PER_TOKEN:.3f} words/token")
 
 def needle_prompt(ctx, seed):
     rnd = random.Random(seed)
     code = f"{rnd.choice(['TURQUOISE','AMBER','COBALT','SCARLET','JADE'])}-{rnd.randint(10, 99)}"
     n = int((ctx - 400) * WORDS_PER_TOKEN)
-    words = (FILLER * (n // len(FILLER) + 1))[:n]
+    start = random.Random(seed).randrange(max(1, len(FILLER) - n)) if n < len(FILLER) else 0
+    words = (FILLER[start:] + FILLER * (n // len(FILLER) + 1))[:n]  # repeats only if the filler is shorter than the target
     pos = int(len(words) * rnd.uniform(0.35, 0.65))
     text = " ".join(words[:pos] + [f"The secret code is {code}."] + words[pos:])
     # nonce first, so no engine can serve this prompt from its prompt cache
     nonce = f"{time.time_ns()}-{random.randrange(1 << 30)}"  # unique per request: defeats in-memory and on-disk prompt caches
     return f"[session {nonce}] Read the text, then reply with only the secret code it mentions.\n\n{text}", code
+
+def doc_with_needles(ctx, seed, needles):
+    """needles: list of (depth 0..1, sentence). Returns (document_text, nonce). Document starts with a unique nonce."""
+    rnd = random.Random(seed)
+    n = int((ctx - 500) * WORDS_PER_TOKEN)
+    start = rnd.randrange(max(1, len(FILLER) - n)) if n < len(FILLER) else 0
+    words = (FILLER[start:] + FILLER * (n // len(FILLER) + 1))[:n]
+    for depth, sent in sorted(needles, reverse=True):
+        pos = int(len(words) * depth); words = words[:pos] + [sent] + words[pos:]
+    nonce = f"{time.time_ns()}-{random.randrange(1 << 30)}"
+    return f"[session {nonce}] Here is a document.\n\n<document>\n{' '.join(words)}\n</document>\n\n", nonce
 
 CODE_PROMPT = """Write a Python function `solve(s: str) -> int` that returns the number of DISTINCT non-empty palindromic subsequences of s, modulo 1_000_000_007.
 s contains only the characters 'a', 'b', 'c', 'd' and has length 1 <= len(s) <= 1000. The solution must run in O(n^2) time.
@@ -180,6 +206,9 @@ def check_code(text):
 
 # ---------------------------------------------------------------- main
 def run(args):
+    global FILLER
+    if args.filler: FILLER = open(os.path.join(HERE, args.filler)).read().split()
+    print("filler:", args.filler or "default", len(FILLER), "words")
     cfg = json.load(open(os.path.join(HERE, "engines.json")))["engines"]
     sm = Sampler()
     mach = machine()
@@ -194,10 +223,15 @@ def run(args):
             logf = open(os.path.join(HERE, f"server-{name}.log"), "w")
             start_engine(name, e, extra, logf)
             chat(e, model, "Say OK.", 16)  # warm-up, not recorded
+            calibrate(e, model)
             plan = []
             for r in range(args.runs):
                 if "short" in args.tests: plan.append(("short", None, r))
                 if "ctx" in args.tests: plan += [("ctx", c, r) for c in ctxs if c <= e["max_ctx"]]
+                if "depth" in args.tests and r < args.depth_runs:
+                    plan += [(f"depth:{int(d*100)}", c, r) for c in ctxs if c <= e["max_ctx"] for d in (0.1, 0.5, 0.9)]
+                if "followup" in args.tests and r < args.depth_runs:
+                    plan += [("followup", c, r) for c in ctxs if c <= e["max_ctx"] and c >= 32768]
                 if "code" in args.tests and r < args.code_runs:
                     plan += [("code:" + p["id"], None, r) for p in problems.PROBLEMS]
             for test, ctx, r in plan:
@@ -213,10 +247,30 @@ def run(args):
                         p, code = needle_prompt(ctx, seed=1000 * r + ctx)
                         m, text = chat(e, model, p, 300)
                         m["needle_found"] = code in text
+                    elif test.startswith("depth:"):
+                        d = int(test.split(":")[1]) / 100
+                        code = f"{random.choice(['TURQUOISE','AMBER','COBALT','SCARLET','JADE'])}-{random.randint(10, 99)}"
+                        doc, _ = doc_with_needles(ctx, seed=hash((ctx, d, r)) & 0xffff, needles=[(d, f"The secret code is {code}.")])
+                        m, text = chat(e, model, doc + "Question: what is the secret code mentioned in the document? Reply with only the code.", 300)
+                        m["needle_found"] = code in text; m["depth"] = d
+                    elif test == "followup":
+                        code = f"{random.choice(['TURQUOISE','AMBER','COBALT'])}-{random.randint(10, 99)}"
+                        color = random.choice(["orange", "violet", "teal", "crimson", "silver"])
+                        doc, _ = doc_with_needles(ctx, seed=hash((ctx, "f", r)) & 0xffff,
+                                                  needles=[(0.3, f"The secret code is {code}."), (0.7, f"The vault door is painted {color}.")])
+                        m1, t1 = chat(e, model, doc + "Question: what is the secret code mentioned in the document? Reply with only the code.", 300)
+                        m2, t2 = chat(e, model, doc + "Question: what colour is the vault door painted, according to the document? Reply with one word.", 300)
+                        m = {"prompt_tokens": m1["prompt_tokens"], "ttft_s": m1["ttft_s"], "prefill_tps": m1["prefill_tps"], "decode_tps": m1["decode_tps"],
+                             "total_s": round(m1["total_s"] + m2["total_s"], 1), "followup_ttft_s": m2["ttft_s"],
+                             "needle_found": code in t1, "followup_found": color in t2.lower()}
                     else:
                         prob = next(p for p in problems.PROBLEMS if "code:" + p["id"] == test)
                         m, text = chat(e, model, f"[session {time.time_ns()}]\n" + prob["prompt"], args.code_tokens, effort=None)
                         m.update(problems.check(prob, text))
+                        os.makedirs(os.path.join(HERE, "responses"), exist_ok=True)
+                        fn = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}-{prob['id']}-run{r+1}.md"
+                        open(os.path.join(HERE, "responses", fn), "w").write(text)
+                        m["response_file"] = "responses/" + fn
                     rec.update(m)
                 except Exception as ex:
                     rec["error"] = repr(ex)[:200]
@@ -259,7 +313,10 @@ def report():
     csvrows = []
     for (label, test, ctx), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
         ok = [r for r in rs if "error" not in r or test.startswith("code")]
-        if test == "ctx": res = f"needle {sum(bool(r.get('needle_found')) for r in rs)}/{len(rs)}"
+        if test == "ctx" or test.startswith("depth"): res = f"needle {sum(bool(r.get('needle_found')) for r in rs)}/{len(rs)}"
+        elif test == "followup":
+            res = (f"found {sum(bool(r.get('needle_found')) for r in rs)}+{sum(bool(r.get('followup_found')) for r in rs)}/{2*len(rs)}, "
+                   f"2nd question {med([r['followup_ttft_s'] for r in rs if 'followup_ttft_s' in r])} s")
         elif test.startswith("code"): res = f"pass {sum(bool(r.get('pass')) for r in rs)}/{len(rs)}"
         else: res = f"errors {sum('error' in r for r in rs)}" if any("error" in r for r in rs) else "ok"
         row = [label, test + (f" {ctx//1024}K" if ctx else ""), len(rs), med([r.get("prompt_tokens", 0) for r in ok]),
@@ -277,15 +334,17 @@ def report():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--engines", default="sushi-qwen4-stq4")
-    ap.add_argument("--tests", default="short,ctx,code")
+    ap.add_argument("--tests", default="short,ctx,code", help="short, ctx, depth, followup, code")
     ap.add_argument("--ctx", default="4096,32768,131072,262144")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--code-tokens", type=int, default=40000)
     ap.add_argument("--code-runs", type=int, default=2, help="repeats of the coding set (each run = all problems)")
+    ap.add_argument("--depth-runs", type=int, default=1, help="repeats of the depth (10/50/90%%) and follow-up tests")
     ap.add_argument("--cool-gpu", type=float, default=50, help="start a test only when GPU temp is at or below this (°C)")
     ap.add_argument("--cool-cpu", type=float, default=55)
     ap.add_argument("--cool-timeout", type=int, default=900)
     ap.add_argument("--allow-battery", action="store_true")
+    ap.add_argument("--filler", help="text file for long-context tests (default: filler.txt if present, else filler-public.txt)")
     ap.add_argument("--lms-model", help="LM Studio model key (lms ls)")
     ap.add_argument("--report", action="store_true")
     a = ap.parse_args()

@@ -10,3 +10,4 @@ server-*.log
 run-*.log
 charts/
 __pycache__/
+responses/
