@@ -21,7 +21,7 @@ Any engine with an OpenAI-compatible API works: sushi, mlx_lm, llama.cpp, LM Stu
 
 ```bash
 brew install macmon
-git clone https://github.com/<owner>/doesitmac-llm-bench && cd doesitmac-llm-bench
+git clone https://github.com/VS-57/doesitmac-llm-bench && cd doesitmac-llm-bench
 cp engines.example.json engines.json   # then edit model paths
 pip3 install pillow                     # only for charts
 ```
