@@ -9,6 +9,8 @@ What it does differently from a plain tokens-per-second test:
 - **Memory offload.** A logger records whether macOS pushed memory to the SSD (swap-outs) during each run. `Offload s = 0` means the model stayed in RAM.
 - **Correctness, not just speed.**
   - *Needle test*: a code is hidden in the middle of a 4K / 32K / 128K / 256K-token document; did the model find it?
+  - *Depth test*: the same code at 10 %, 50 % and 90 % of the document, question at the end (does it lose the middle?).
+  - *Follow-up test*: two questions about the same long document; the second shows how much a prompt cache saves you.
   - *Coding set*: 6 problems (1 hard, 5 medium), each checked against brute-force reference solutions on 1,038 tests plus a large timed input.
 - **No prompt-cache tricks.** Every request starts with a unique string, so no engine can answer from an in-memory or on-disk prompt cache.
 - **Plugged in only.** It refuses to start on battery (battery mode changes performance) unless you pass `--allow-battery`.
@@ -45,7 +47,9 @@ python3 bench.py --engines lmstudio --lms-model qwen4-35b-a3b
 python3 bench.py --report
 ```
 
-Useful flags: `--runs 3`, `--code-runs 2`, `--code-tokens 40000`, `--cool-gpu 50`, `--cool-cpu 55`, `--cool-timeout 900`.
+Tests (`--tests`): `short`, `ctx`, `depth`, `followup`, `code`. Prompt sizes are calibrated per engine at start-up (words per token for that tokenizer and text).
+
+Useful flags: `--filler my-text.txt`, `--depth-runs 1`, `--runs 3`, `--code-runs 2`, `--code-tokens 40000`, `--cool-gpu 50`, `--cool-cpu 55`, `--cool-timeout 900`.
 
 A full run of one large model takes 1–2 hours, mostly waiting for the chip to cool. Close other apps; don't use the Mac meanwhile.
 
@@ -60,6 +64,8 @@ python3 chart.py --test short --metric decode_tps --title "Generation speed" --u
 python3 chart.py --test ctx --ctx 262144 --metric ttft_s --title "Time to read a 256K-token document" --unit s --lower-better --no-verdict
 python3 chart.py --test short --metric gpu_mem_gb_max --title "GPU memory" --unit GB --lower-better --no-verdict
 python3 chart.py --code --title "Coding set: problems solved"
+python3 lines.py --metric ttft_s --title "Waiting time vs document size" --unit seconds
+python3 lines.py --metric decode_tps --title "Writing speed vs document size" --unit tok/s
 # needs thermal.jsonl: run `macmon pipe -i 500 >> thermal.jsonl` during the benchmark
 python3 curve.py --engine sushi --test ctx --ctx 262144 --run 1 --title "256K document: heat and power"
 ```
