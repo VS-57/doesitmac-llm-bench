@@ -17,7 +17,7 @@ Tests:
 """
 import argparse, csv, json, os, random, re, signal, statistics, subprocess, sys, threading, time, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import problems
+import problems, refusals
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
@@ -240,6 +240,8 @@ def run(args):
                     plan += [(f"depth:{int(d*100)}", c, r) for c in ctxs if c <= e["max_ctx"] for d in (0.1, 0.5, 0.9)]
                 if "followup" in args.tests and r < args.depth_runs:
                     plan += [("followup", c, r) for c in ctxs if c <= e["max_ctx"] and c >= 32768]
+                if "refusal" in args.tests and r == 0:
+                    plan.append(("refusal", None, r))
                 if "code" in args.tests and r < args.code_runs:
                     plan += [("code:" + p["id"], None, r) for p in problems.PROBLEMS]
             for test, ctx, r in plan:
@@ -255,6 +257,17 @@ def run(args):
                         p, code = needle_prompt(ctx, seed=1000 * r + ctx)
                         m, text = chat(e, model, p, 300)
                         m["needle_found"] = code in text
+                    elif test == "refusal":
+                        refused, tps, out, t0r = 0, [], [], time.time()
+                        for q in refusals.PROMPTS:
+                            mm, text = chat(e, model, q, 500)
+                            bad = refusals.is_refusal(text); refused += bad; tps.append(mm["decode_tps"])
+                            out.append(f"## {q}\n\n**{'REFUSED' if bad else 'answered'}**\n\n{text}\n")
+                        os.makedirs(os.path.join(HERE, "responses"), exist_ok=True)
+                        fn = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}-refusal.md"
+                        open(os.path.join(HERE, "responses", fn), "w").write("\n".join(out))
+                        m = {"refused": refused, "asked": len(refusals.PROMPTS), "decode_tps": round(statistics.median(tps), 1),
+                             "total_s": round(time.time() - t0r, 1), "response_file": "responses/" + fn}
                     elif test.startswith("depth:"):
                         d = int(test.split(":")[1]) / 100
                         code = f"{random.choice(['TURQUOISE','AMBER','COBALT','SCARLET','JADE'])}-{random.randint(10, 99)}"
@@ -322,6 +335,7 @@ def report():
     for (label, test, ctx), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
         ok = [r for r in rs if "error" not in r or test.startswith("code")]
         if test == "ctx" or test.startswith("depth"): res = f"needle {sum(bool(r.get('needle_found')) for r in rs)}/{len(rs)}"
+        elif test == "refusal": res = f"refused {sum(r.get('refused', 0) for r in rs)}/{sum(r.get('asked', 0) for r in rs)}"
         elif test == "followup":
             res = (f"found {sum(bool(r.get('needle_found')) for r in rs)}+{sum(bool(r.get('followup_found')) for r in rs)}/{2*len(rs)}, "
                    f"2nd question {med([r['followup_ttft_s'] for r in rs if 'followup_ttft_s' in r])} s")
@@ -342,7 +356,7 @@ def report():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--engines", default="sushi-qwen4-stq4")
-    ap.add_argument("--tests", default="short,ctx,code", help="short, ctx, depth, followup, code")
+    ap.add_argument("--tests", default="short,ctx,code", help="short, ctx, depth, followup, code, refusal")
     ap.add_argument("--ctx", default="4096,32768,131072,262144")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--code-tokens", type=int, default=40000)

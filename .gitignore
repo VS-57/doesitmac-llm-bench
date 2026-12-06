@@ -11,3 +11,4 @@ run-*.log
 charts/
 __pycache__/
 responses/
+dl-*.log
