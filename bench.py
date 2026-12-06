@@ -66,7 +66,9 @@ class Sampler:
 
 def cooldown(sm, gpu_c, cpu_c, timeout, allow_battery):
     s = sm.last
-    if not s["plugged"] and not allow_battery:
+    # macmon reports "not plugged" once the battery is full; ask pmset which source we are drawing from
+    on_ac = "AC Power" in subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+    if not on_ac and not allow_battery:
         sys.exit(f"On battery ({s['batt']}%). Plug in the charger (battery mode changes performance), or pass --allow-battery.")
     t0 = time.time()
     while sm.last["gpu_c"] > gpu_c or sm.last["cpu_c"] > cpu_c:
@@ -145,12 +147,14 @@ def calibrate(e, model):
     """Send ~3000 filler words with max_tokens=1 and read prompt_tokens back: words per token for THIS engine's
     tokenizer on THIS filler. Keeps long-context prompts close to their target size for any model or text."""
     global WORDS_PER_TOKEN
-    sample = " ".join(FILLER[5000:8000])
+    step = max(1, len(FILLER) // 30)  # 30 chunks of 100 words spread over the whole text, not one passage
+    sample = " ".join(w for i in range(0, len(FILLER) - 100, step) for w in FILLER[i:i + 100])[:200000]
+    nwords = len(sample.split())
     try:
         m0, _ = chat(e, model, "Reply OK.", 1)
         m1, _ = chat(e, model, "Reply OK.\n\n" + sample, 1)
         tok = m1["prompt_tokens"] - m0["prompt_tokens"]
-        if tok > 500: WORDS_PER_TOKEN = 3000 / tok
+        if tok > 500: WORDS_PER_TOKEN = nwords / tok
     except Exception as ex:
         print("  ! calibration failed, using", WORDS_PER_TOKEN, repr(ex)[:80])
     print(f"  calibrated: {WORDS_PER_TOKEN:.3f} words/token")
@@ -223,7 +227,11 @@ def run(args):
             logf = open(os.path.join(HERE, f"server-{name}.log"), "w")
             start_engine(name, e, extra, logf)
             chat(e, model, "Say OK.", 16)  # warm-up, not recorded
-            calibrate(e, model)
+            if args.words_per_token:
+                global WORDS_PER_TOKEN
+                WORDS_PER_TOKEN = args.words_per_token
+            else:
+                calibrate(e, model)
             plan = []
             for r in range(args.runs):
                 if "short" in args.tests: plan.append(("short", None, r))
@@ -344,6 +352,7 @@ if __name__ == "__main__":
     ap.add_argument("--cool-cpu", type=float, default=55)
     ap.add_argument("--cool-timeout", type=int, default=900)
     ap.add_argument("--allow-battery", action="store_true")
+    ap.add_argument("--words-per-token", type=float, help="skip calibration and use this ratio (keeps prompt sizes identical across engines)")
     ap.add_argument("--filler", help="text file for long-context tests (default: filler.txt if present, else filler-public.txt)")
     ap.add_argument("--lms-model", help="LM Studio model key (lms ls)")
     ap.add_argument("--report", action="store_true")
