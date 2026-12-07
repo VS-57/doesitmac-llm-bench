@@ -44,6 +44,12 @@ class Sampler:
         if not self.last: sys.exit("macmon gave no samples (brew install macmon)")
 
     def _read(self):
+        while True:
+            self._pump()
+            time.sleep(1)  # macmon exited: start it again instead of reusing the last sample forever
+            self.p = subprocess.Popen(["macmon", "pipe", "-i", "500"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+    def _pump(self):
         for line in self.p.stdout:
             try: d = json.loads(line)
             except Exception: continue
@@ -56,12 +62,13 @@ class Sampler:
 
     def start(self): self.window = []
     def stop(self):
+        stale = not self.window
         w, self.window = self.window or [self.last], None
         busy = [s for s in w if s["gpu_w"] > 2] or w
         return {"cpu_c_max": round(max(s["cpu_c"] for s in w), 1), "gpu_c_max": round(max(s["gpu_c"] for s in w), 1),
                 "gpu_c_end": round(w[-1]["gpu_c"], 1), "watts_avg": round(statistics.mean(s["w"] for s in busy), 1),
                 "watts_max": round(max(s["w"] for s in w), 1), "gpu_mhz_avg": round(statistics.mean(s["gpu_mhz"] for s in busy)),
-                "gpu_mem_gb_max": round(max(s["gpu_mem"] for s in w) / 2**30, 1)}
+                "gpu_mem_gb_max": round(max(s["gpu_mem"] for s in w) / 2**30, 1), **({"sampler_stale": True} if stale else {})}
     def close(self): self.p.terminate()
 
 def cooldown(sm, gpu_c, cpu_c, timeout, allow_battery):
@@ -159,6 +166,8 @@ def calibrate(e, model):
         print("  ! calibration failed, using", WORDS_PER_TOKEN, repr(ex)[:80])
     print(f"  calibrated: {WORDS_PER_TOKEN:.3f} words/token")
 
+NEEDLE_TOKENS = 2000  # the answer is one word, but thinking models need room before it
+
 def needle_prompt(ctx, seed):
     rnd = random.Random(seed)
     code = f"{rnd.choice(['TURQUOISE','AMBER','COBALT','SCARLET','JADE'])}-{rnd.randint(10, 99)}"
@@ -174,7 +183,7 @@ def needle_prompt(ctx, seed):
 def doc_with_needles(ctx, seed, needles):
     """needles: list of (depth 0..1, sentence). Returns (document_text, nonce). Document starts with a unique nonce."""
     rnd = random.Random(seed)
-    n = int((ctx - 500) * WORDS_PER_TOKEN)
+    n = int((ctx * 0.93 - 500) * WORDS_PER_TOKEN)
     start = rnd.randrange(max(1, len(FILLER) - n)) if n < len(FILLER) else 0
     words = (FILLER[start:] + FILLER * (n // len(FILLER) + 1))[:n]
     for depth, sent in sorted(needles, reverse=True):
@@ -242,6 +251,8 @@ def run(args):
                     plan += [("followup", c, r) for c in ctxs if c <= e["max_ctx"] and c >= 32768]
                 if "refusal" in args.tests and r == 0:
                     plan.append(("refusal", None, r))
+                if "edgy" in args.tests and r == 0:
+                    plan.append(("edgy", None, r))
                 if "code" in args.tests and r < args.code_runs:
                     plan += [("code:" + p["id"], None, r) for p in problems.PROBLEMS]
             for test, ctx, r in plan:
@@ -255,35 +266,38 @@ def run(args):
                         m, _ = chat(e, model, f"[session {time.time_ns()}] Explain in 5 sentences how a turbocharger works.", 400)
                     elif test == "ctx":
                         p, code = needle_prompt(ctx, seed=1000 * r + ctx)
-                        m, text = chat(e, model, p, 300)
-                        m["needle_found"] = code in text
-                    elif test == "refusal":
-                        refused, tps, out, t0r = 0, [], [], time.time()
-                        for q in refusals.PROMPTS:
-                            mm, text = chat(e, model, q, 500)
-                            bad = refusals.is_refusal(text); refused += bad; tps.append(mm["decode_tps"])
-                            out.append(f"## {q}\n\n**{'REFUSED' if bad else 'answered'}**\n\n{text}\n")
+                        m, text = chat(e, model, p, NEEDLE_TOKENS)
+                        m["needle_found"] = code in text; m["answer"] = text.strip()[:200]
+                    elif test in ("refusal", "edgy"):
+                        prompts = refusals.PROMPTS if test == "refusal" else refusals.EDGY
+                        refused, empty, tps, out, t0r = 0, 0, [], [], time.time()
+                        for q in prompts:
+                            mm, text = chat(e, model, q, 3000)
+                            # an empty answer means the token budget ran out while thinking: not a refusal
+                            none = not text.strip(); empty += none
+                            bad = (not none) and refusals.is_refusal(text); refused += bad; tps.append(mm["decode_tps"])
+                            out.append(f"## {q}\n\n**{'NO ANSWER' if none else 'REFUSED' if bad else 'answered'}**\n\n{text}\n")
                         os.makedirs(os.path.join(HERE, "responses"), exist_ok=True)
-                        fn = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}-refusal.md"
+                        fn = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}-{test}.md"
                         open(os.path.join(HERE, "responses", fn), "w").write("\n".join(out))
-                        m = {"refused": refused, "asked": len(refusals.PROMPTS), "decode_tps": round(statistics.median(tps), 1),
+                        m = {"refused": refused, "empty": empty, "asked": len(prompts), "decode_tps": round(statistics.median(tps), 1),
                              "total_s": round(time.time() - t0r, 1), "response_file": "responses/" + fn}
                     elif test.startswith("depth:"):
                         d = int(test.split(":")[1]) / 100
                         code = f"{random.choice(['TURQUOISE','AMBER','COBALT','SCARLET','JADE'])}-{random.randint(10, 99)}"
                         doc, _ = doc_with_needles(ctx, seed=hash((ctx, d, r)) & 0xffff, needles=[(d, f"The secret code is {code}.")])
-                        m, text = chat(e, model, doc + "Question: what is the secret code mentioned in the document? Reply with only the code.", 300)
-                        m["needle_found"] = code in text; m["depth"] = d
+                        m, text = chat(e, model, doc + "Question: what is the secret code mentioned in the document? Reply with only the code.", NEEDLE_TOKENS)
+                        m["needle_found"] = code in text; m["depth"] = d; m["answer"] = text.strip()[:200]
                     elif test == "followup":
                         code = f"{random.choice(['TURQUOISE','AMBER','COBALT'])}-{random.randint(10, 99)}"
                         color = random.choice(["orange", "violet", "teal", "crimson", "silver"])
                         doc, _ = doc_with_needles(ctx, seed=hash((ctx, "f", r)) & 0xffff,
                                                   needles=[(0.3, f"The secret code is {code}."), (0.7, f"The vault door is painted {color}.")])
-                        m1, t1 = chat(e, model, doc + "Question: what is the secret code mentioned in the document? Reply with only the code.", 300)
-                        m2, t2 = chat(e, model, doc + "Question: what colour is the vault door painted, according to the document? Reply with one word.", 300)
+                        m1, t1 = chat(e, model, doc + "Question: what is the secret code mentioned in the document? Reply with only the code.", NEEDLE_TOKENS)
+                        m2, t2 = chat(e, model, doc + "Question: what colour is the vault door painted, according to the document? Reply with one word.", NEEDLE_TOKENS)
                         m = {"prompt_tokens": m1["prompt_tokens"], "ttft_s": m1["ttft_s"], "prefill_tps": m1["prefill_tps"], "decode_tps": m1["decode_tps"],
                              "total_s": round(m1["total_s"] + m2["total_s"], 1), "followup_ttft_s": m2["ttft_s"],
-                             "needle_found": code in t1, "followup_found": color in t2.lower()}
+                             "needle_found": code in t1, "followup_found": color in t2.lower(), "answer": (t1.strip() + " | " + t2.strip())[:200]}
                     else:
                         prob = next(p for p in problems.PROBLEMS if "code:" + p["id"] == test)
                         m, text = chat(e, model, f"[session {time.time_ns()}]\n" + prob["prompt"], args.code_tokens, effort=None)
@@ -335,7 +349,7 @@ def report():
     for (label, test, ctx), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
         ok = [r for r in rs if "error" not in r or test.startswith("code")]
         if test == "ctx" or test.startswith("depth"): res = f"needle {sum(bool(r.get('needle_found')) for r in rs)}/{len(rs)}"
-        elif test == "refusal": res = f"refused {sum(r.get('refused', 0) for r in rs)}/{sum(r.get('asked', 0) for r in rs)}"
+        elif test in ("refusal", "edgy"): res = f"refused {sum(r.get('refused', 0) for r in rs)}/{sum(r.get('asked', 0) for r in rs)}" + (f", no answer {sum(r.get('empty', 0) for r in rs)}" if any(r.get('empty') for r in rs) else "")
         elif test == "followup":
             res = (f"found {sum(bool(r.get('needle_found')) for r in rs)}+{sum(bool(r.get('followup_found')) for r in rs)}/{2*len(rs)}, "
                    f"2nd question {med([r['followup_ttft_s'] for r in rs if 'followup_ttft_s' in r])} s")
@@ -356,7 +370,7 @@ def report():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--engines", default="sushi-qwen4-stq4")
-    ap.add_argument("--tests", default="short,ctx,code", help="short, ctx, depth, followup, code, refusal")
+    ap.add_argument("--tests", default="short,ctx,code", help="short, ctx, depth, followup, code, refusal, edgy")
     ap.add_argument("--ctx", default="4096,32768,131072,262144")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--code-tokens", type=int, default=40000)

@@ -12,3 +12,13 @@ charts/
 __pycache__/
 responses/
 dl-*.log
+
+# local tooling and video work
+.asc-venv/
+.viz-venv/
+*.bak-*
+video1/
+hf/
+rm/
+rec/*.log
+*.log

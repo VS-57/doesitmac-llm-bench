@@ -47,7 +47,7 @@ python3 bench.py --engines lmstudio --lms-model qwen4-35b-a3b
 python3 bench.py --report
 ```
 
-Tests (`--tests`): `short`, `ctx`, `depth`, `followup`, `code`. Prompt sizes are calibrated per engine at start-up (words per token for that tokenizer and text).
+Tests (`--tests`): `short`, `ctx`, `depth`, `followup`, `code`, `refusal` (harmless questions models often refuse), `edgy` (legal but borderline questions). Prompt sizes are calibrated per engine at start-up (words per token for that tokenizer and text).
 
 Useful flags: `--filler my-text.txt`, `--depth-runs 1`, `--runs 3`, `--code-runs 2`, `--code-tokens 40000`, `--cool-gpu 50`, `--cool-cpu 55`, `--cool-timeout 900`.
 
@@ -84,6 +84,20 @@ python3 curve.py --engine sushi --test ctx --ctx 262144 --run 1 --title "256K do
 | Offload s | Seconds during the run in which macOS swapped memory to SSD |
 
 The long-context document is public-domain text from Project Gutenberg (`filler-public.txt`). Prompt sizes are approximate; the real token count is in the results.
+
+## Published results
+
+`published/video1-qwen4-35b-m5pro.jsonl`: every run behind the video "Stop Using LM Studio for Qwen4 on Mac? 5 Apps Tested" (MacBook Pro M5 Pro, 48 GB, plugged in, chip cooled to 50 °C before every run). Same model, Qwen4-35B-A3B at 4-bit, in five apps. Medians:
+
+| App | Speed | Read 256K tokens | GPU memory at 256K | Coding (6 problems × 4 runs) |
+|---|---|---|---|---|
+| oMLX 0.8.5+ (mlx-community oQ4e, MTP) | 97 tok/s | 127 s | 36.5 GB | 19 / 24 |
+| sushi 1.9.2 (STQ-4bpw, MTP) | 87 tok/s | 146 s | 25.0 GB | 17 / 24 |
+| mlx_lm (mlx-community 4-bit) | 69 tok/s | 283 s | 36.6 GB, out of memory on the second 256K prompt | 15 / 24 |
+| llama.cpp 1.1.1 (Unsloth UD-Q4_K_M) | 56 tok/s | 284 s | 28.9 GB | 18 / 24 |
+| LM Studio (llama.cpp runtime 2.86, same GGUF) | 55.5 tok/s | 286 s | 29.2 GB | 18 / 24 |
+
+Every app found the hidden code at every prompt size. Coding differences between the top four are within noise. The numbers are from runs without screen recording. Model answers are not included in the file, only the measurements.
 
 ## Share your results
 

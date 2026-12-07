@@ -25,30 +25,42 @@ def main(a):
     W, H = 1920, 1080
     im = Image.new("RGB", (W, H), BG); g = ImageDraw.Draw(im)
     g.text((90, 70), a.title, font=font(64), fill=FG)
-    g.text((92, 150), r["label"].replace("  ·  ", " · "), font=font(30, "Regular"), fill=MUTED)
-    L, R, T, B = 170, W - 170, 260, H - 160
-    xs = [p[0] for p in pts]; xmin, xmax = min(xs), max(xs)
-    tmin, tmax = 30, max(100, max(max(p[1], p[2]) for p in pts) + 5)
-    wmax = max(10, max(p[3] for p in pts) * 1.15)
+    import style
+    model, app, _ = style.parts(r["label"])
+    what = f"reading a {r['ctx'] // 1024}K-token document" if r.get("ctx") else r["test"]
+    g.text((92, 150), f"{style.short_model(r['label'])} · {app} · {what}", font=font(30, "Regular"), fill=MUTED)
+    HOT, COOL, PWR = style.SLOTS[1], MUTED, style.SLOTS[0]   # GPU temp orange, CPU temp grey, power blue: fixed, never status colors
+    L, R = 190, W - 330
+    xs = [p[0] for p in pts]; xmin, xmax = min(xs), max(xs); dur = r.get("total_s", 0)
     X = lambda x: L + (x - xmin) / (xmax - xmin) * (R - L)
-    YT = lambda t: B - (t - tmin) / (tmax - tmin) * (B - T)
-    YW = lambda w: B - w / wmax * (B - T)
-    for t in range(40, int(tmax) + 1, 10):
-        g.line((L, YT(t), R, YT(t)), fill=GRID, width=2); g.text((L - 90, YT(t) - 16), f"{t}°C", font=font(26, "Regular"), fill=MUTED)
-    for w in range(0, int(wmax) + 1, 20):
-        g.text((R + 20, YW(w) - 16), f"{w} W", font=font(26, "Regular"), fill=MUTED)
-    # test window shading
-    g.rectangle((X(0), T, X(r.get("total_s", 0)), B), fill="#11161F")
-    for idx, col, label in ((3, YELLOW, "Power (W)"), (2, MUTED, "CPU °C"), (1, RED, "GPU °C")):
-        conv = YW if idx == 3 else YT
-        g.line([(X(p[0]), conv(p[idx])) for p in pts], fill=col, width=5)
+    def panel(T, B, lo, hi, step, unit, name):
+        Y = lambda v: B - (v - lo) / (hi - lo) * (B - T)
+        g.rectangle((X(0), T, X(dur), B), fill="#10141C")
+        v = lo
+        while v <= hi + 1e-6:
+            g.line((L, Y(v), R, Y(v)), fill=GRID, width=2); g.text((L - 110, Y(v) - 16), f"{v:.0f}{unit}", font=font(26, "Regular"), fill=MUTED); v += step
+        g.text((L, T - 44), name, font=font(28), fill=FG)
+        return Y
+    tmax = max(100, int(max(max(p[1], p[2]) for p in pts) / 10 + 1) * 10)
+    YT = panel(280, 640, 40, tmax, 20, "°C", "Temperature")
+    wtop = max(40, int(max(p[3] for p in pts) / 20 + 1) * 20)
+    YW = panel(740, 920, 0, wtop, 20 if wtop <= 80 else 40, " W", "Power")
+    g.line([(X(p[0]), YT(max(40, p[2]))) for p in pts], fill=COOL, width=4)
+    g.line([(X(p[0]), YT(max(40, p[1]))) for p in pts], fill=HOT, width=5)
+    g.line([(X(p[0]), YW(p[3])) for p in pts], fill=PWR, width=4)
     peak_g = max(pts, key=lambda p: p[1]); peak_w = max(p[3] for p in pts)
-    g.text((X(peak_g[0]) - 60, YT(peak_g[1]) - 56), f"{peak_g[1]:.0f}°C", font=font(40), fill=RED)
-    lx = L
-    for col, label in ((RED, "GPU temperature"), (MUTED, "CPU temperature"), (YELLOW, f"Power (peak {peak_w:.0f} W)")):
-        g.rectangle((lx, H - 110, lx + 40, H - 96), fill=col); g.text((lx + 55, H - 122), label, font=font(28, "Regular"), fill=FG); lx += 520
-    g.text((L, B + 14), "0 s", font=font(24, "Regular"), fill=MUTED)
-    g.text((X(r.get("total_s", 0)) - 40, B + 14), f"{r.get('total_s', 0):.0f} s", font=font(24, "Regular"), fill=MUTED)
+    busy = [p[3] for p in pts if 0 <= p[0] <= dur] or [0]
+    g.ellipse((X(peak_g[0]) - 9, YT(peak_g[1]) - 9, X(peak_g[0]) + 9, YT(peak_g[1]) + 9), fill=HOT, outline=BG, width=3)
+    g.text((X(peak_g[0]) - 70, YT(peak_g[1]) - 62), f"peak {peak_g[1]:.0f}°C", font=font(36), fill=FG)
+    last = pts[-1]
+    for col, name, y in ((HOT, "GPU", 300), (COOL, "CPU", 352)):
+        g.rounded_rectangle((R + 40, y + 8, R + 68, y + 30), radius=5, fill=col); g.text((R + 82, y), name, font=font(30), fill=FG)
+    g.rounded_rectangle((R + 40, 768, R + 68, 790), radius=5, fill=PWR); g.text((R + 82, 760), "whole Mac", font=font(30), fill=FG)
+    g.text((R + 40, 806), f"avg {sum(busy) / len(busy):.0f} W", font=font(26, "Regular"), fill=MUTED); g.text((R + 40, 842), f"peak {peak_w:.0f} W", font=font(26, "Regular"), fill=MUTED)
+    for t in range(0, int(dur) + 1, 30 if dur > 90 else 10):
+        g.text((X(t) - 18, 932), f"{t}s", font=font(24, "Regular"), fill=MUTED)
+    g.text((X(dur) + 8, 286), "done", font=font(24, "Regular"), fill=MUTED)
+    g.text((90, H - 70), style.FOOTER, font=font(24, "Regular"), fill=MUTED)
     g.text((W - 300, H - 70), "DOES IT MAC?", font=font(28), fill=GREEN)
     out = a.out or os.path.join(HERE, "charts", f"curve-{a.engine}-{a.test}-{a.ctx or ''}-run{a.run}.png")
     os.makedirs(os.path.dirname(out), exist_ok=True); im.save(out); print(out)
