@@ -93,7 +93,7 @@ The long-context document is public-domain text from Project Gutenberg (`filler-
 |---|---|---|---|---|
 | oMLX 0.8.5+ (mlx-community oQ4e, MTP) | 97 tok/s | 127 s | 36.5 GB | 19 / 24 |
 | sushi 1.9.2 (STQ-4bpw, MTP) | 87 tok/s | 146 s | 25.0 GB | 17 / 24 |
-| mlx_lm (mlx-community 4-bit) | 69 tok/s | 283 s | 36.6 GB, out of memory on the second 256K prompt | 15 / 24 |
+| mlx_lm (mlx-community 4-bit) | 69 tok/s | 283 s | 36.6 GB, out of memory on the second 256K prompt (3 of 3 sessions) | 15 / 24 |
 | llama.cpp 1.1.1 (Unsloth UD-Q4_K_M) | 56 tok/s | 284 s | 28.9 GB | 18 / 24 |
 | LM Studio (llama.cpp runtime 2.86, same GGUF) | 55.5 tok/s | 286 s | 29.2 GB | 18 / 24 |
 
