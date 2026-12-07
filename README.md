@@ -87,7 +87,7 @@ The long-context document is public-domain text from Project Gutenberg (`filler-
 
 ## Published results
 
-`published/video1-qwen4-35b-m5pro.jsonl`: every run behind the video "Stop Using LM Studio for Qwen4 on Mac? 5 Apps Tested" (MacBook Pro M5 Pro, 48 GB, plugged in, chip cooled to 50 °C before every run). Same model, Qwen4-35B-A3B at 4-bit, in five apps. Medians:
+`published/video1-qwen4-35b-m5pro.jsonl`: every run behind the video "Stop Using LM Studio for Qwen4 on Mac? 5 Apps Tested" (MacBook Pro M5 Pro, 48 GB, plugged in, High Power Mode, chip cooled to 50 °C before every run). Same model, Qwen4-35B-A3B at 4-bit, in five apps. Medians:
 
 | App | Speed | Read 256K tokens | GPU memory at 256K | Coding (6 problems × 4 runs) |
 |---|---|---|---|---|
